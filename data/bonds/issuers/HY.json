@@ -1,1 +1,1 @@
-{"ticker":"HY","name":"Hyster-Yale, Inc.","bonds":[],"source":"OpenFIGI","updatedAt":"2026-11-18T20:47:01Z","searched":{"results":56,"other":56,"matured":0}}
+{"ticker":"HY","name":"Hyster-Yale, Inc.","bonds":[{"figi":"BBG026SHVSX4","desc":"HY 7.5 11/15/31","issuer":"HYSTER-YALE INC","coupon":7.5,"maturity":"2031-11-15","type":"PRIV PLACEMENT"}],"source":"OpenFIGI","updatedAt":"2026-12-03T15:11:42Z","searched":{"results":57,"other":56,"matured":0}}
