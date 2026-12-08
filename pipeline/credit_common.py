@@ -8,6 +8,11 @@ import json
 import math
 import os
 import re
+try:                                   # z211: TRAPP2-1 (disabled on GitHub since 11-24) from the local runner's mirror
+    import t21_mirror as _t21          # - every urlopen of a TRAPP2-1 raw URL in every CREDIT script (they all import this module)
+    _t21.install()
+except Exception:                      # the module not committed yet: GitHub only, as before
+    _t21 = None
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
