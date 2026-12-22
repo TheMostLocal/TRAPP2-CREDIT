@@ -152,6 +152,52 @@ def load_sec():
     return d.get("tickers") or {}
 
 
+# ------------------------------------------------------- z240 SR-F3: one period per company ----
+def _period_label(how, end):
+    """'TTM to 2026-10-03' | 'FY to 2025-12-31' - the period the cash-flow ratios are read over."""
+    if not end:
+        return None
+    if how in ("FY", "FY~"):
+        return f"FY to {end}" + (" (latest quarter not chained)" if how == "FY~" else "")
+    return f"TTM to {end}"
+
+
+def ttm_figures(doc):
+    """z240 SR-F3 (site review addendum 68): the rating's ratio inputs over ONE period - the SEC's figures as filed in
+    TRAPP2-ANALYTICS data/derived/fundamentals.json (z204), the file the app's 'Fundamentals as filed' card shows.
+    Cash flows (CFO, capex) are the trailing twelve months to `end`; debt and cash the balance sheet at `bd`; revenue
+    and EBITDA the same TTM where that file trusts the SEC figure (use == 'sec'). NUE read FOCF/debt -3 % from FY2025
+    (CFO - capex = -$188M) beside a TTM page (+$2.66B over $7.09B = +37.5 %). USD as filed; a file marked stale
+    (newest period > 15 months old) is skipped. -> {ticker: {cfo, capex, debt, cash, rev, ebitda, end, bd, per}}"""
+    out = {}
+    for t, x in (((doc or {}).get("tickers")) or {}).items():
+        if not isinstance(x, dict) or "stale" in (x.get("q") or []):
+            continue
+        tt, b, use = x.get("t") or {}, x.get("b") or {}, x.get("use") or {}
+        rec = {}
+        ocf, capex = f(tt.get("ocf")), f(tt.get("capex"))
+        if ocf is not None and capex is not None:
+            rec.update(cfo=ocf, capex=capex, per=_period_label((x.get("how") or {}).get("ocf"), x.get("end")))
+        for k in ("rev", "ebitda"):
+            if use.get(k) == "sec" and f(tt.get(k)) is not None:
+                rec[k] = f(tt[k])
+        if use.get("debt") == "sec" and f(b.get("debt")) is not None:
+            rec["debt"] = f(b["debt"])
+        if use.get("cash") == "sec" and f(b.get("cashT")) is not None:
+            rec["cash"] = f(b["cashT"])
+        if rec:
+            rec.update(end=x.get("end"), bd=x.get("bd"))
+            out[t] = rec
+    return out
+
+
+def load_ttm():
+    d = fetch_json(f"{RAW}/TRAPP2-ANALYTICS/main/data/derived/fundamentals.json", timeout=90) or {}
+    out = ttm_figures(d)
+    log("ratings", f"TTM as filed (TRAPP2-ANALYTICS fundamentals.json): {len(out)} companies")
+    return out
+
+
 # --------------------------------------------------------------------- equity volatility ----
 def realized_vol(closes):
     """Annualized volatility of daily log returns over the last year (and 3 months). A split day (a >= 1.9x
@@ -367,7 +413,8 @@ def kind_of(t, r):
 FUND_KEYS = (("table", "t"), ("business", "b"), ("financial", "f"), ("netDebtToEbitda", "lev"), ("ffoToDebtPct", "ffo"),
              ("focfToDebtPct", "focf"), ("ebitdaToInterest", "cov"), ("runwayYears", "runway"), ("rule", "rule"),
              ("captive", "captive"), ("liquidity", "liq"), ("method", "m"), ("anchor", "anchor"),
-             ("equityToAssets", "eqa"), ("roa", "roa"), ("assetsUSD", "assets"))
+             ("equityToAssets", "eqa"), ("roa", "roa"), ("assetsUSD", "assets"),
+             ("period", "per"), ("periodSource", "ps"))           # z240 SR-F3: the period the ratios are read over
 
 
 def compact_fund(det):
@@ -418,6 +465,20 @@ def rate_company(t, r, fx, ctx):
     cfo = usd(sm.get("cfo"), ff) if fresh_annual(sm.get("cfoEnd")) else None
     capex = usd(sm.get("capex"), ff) if cfo is not None else None
     ltd = usd(sm.get("ltd"), ff) if fresh_annual(sm.get("ltdEnd")) else None
+    cash = usd(r.get("cash"), ff)
+    # z240 SR-F3: one period for every ratio input - the SEC's TTM as filed (fundamentals.json, USD) when there is one,
+    # else the latest fiscal year's CFO / capex; the period is written beside the ratios (rec fund.per)
+    period, psrc = (_period_label("FY", sm.get("cfoEnd")) if cfo is not None else None), ("SEC annual" if cfo is not None else None)
+    tt = (ctx.get("ttm") or {}).get(t) or {}
+    if tt and ff is not None and abs(ff - 1.0) < 1e-9:
+        if tt.get("cfo") is not None:
+            cfo, capex, period, psrc = tt["cfo"], tt["capex"], tt.get("per"), "SEC as filed (fundamentals.json)"
+        debt = tt.get("debt", debt)
+        cash = tt.get("cash", cash)
+        rev = tt.get("rev", rev)
+        ebitda = tt.get("ebitda", ebitda)
+    if cfo is None and f(r.get("freeCashFlow")) is not None:
+        period, psrc = "trailing (Yahoo)", "Yahoo"
     cap = rm.captive_debt_share(industry, debt, rev)
     debt_ind = debt * (1 - cap) if (debt and cap) else debt          # the industrial group's own debt
     # ---- pillar 2: distance to default (companies whose debt is their funding, not deposits / policies)
@@ -449,10 +510,12 @@ def rate_company(t, r, fx, ctx):
         cpn = ((ctx["bonds"].get(t) or {}).get("avgCoupon"))
         crisk = None if sovn is None or country in NO_CEILING else (6 if sovn >= 17 else 5 if sovn >= 14 else 4 if sovn >= 11 else None)
         n_f, det = rm.corporate_scorecard({"sector": sector, "industry": industry, "revenue": rev, "ebitda": ebitda, "debt": debt,
-                                           "cash": usd(r.get("cash"), ff), "fcf": usd(r.get("freeCashFlow"), ff),
+                                           "cash": cash, "fcf": usd(r.get("freeCashFlow"), ff),
                                            "cfo": cfo, "capex": capex, "coupon": cpn, "currentRatio": f(r.get("currentRatio")),
                                            "stability": rm.stability_score(sm.get("oiVol"), sm.get("loss"), sm.get("n")),
                                            "countryRisk": crisk})
+    if isinstance(det, dict) and period and method not in ("bank", "insurer"):
+        det["period"], det["periodSource"] = period, psrc
     q_f = 0.0
     if n_f is not None:
         q_f = 1.0 if ((det or {}).get("ratios", 0) >= 2 or (det or {}).get("method") or (det or {}).get("rule")) else 0.5
@@ -643,6 +706,7 @@ def main():
     vol = refresh_vols(rows, co_t, vol)
     iv = load_iv(co_t)
     secm = refresh_sec(co_t, read(SECC, {}) or {})
+    ttm = load_ttm()                                      # z240 SR-F3
     iv_mkt = None
     s = iv.get("SPY") or {}
     if s.get("iv") and s.get("iv20"):
@@ -654,7 +718,7 @@ def main():
             by_sector.setdefault(rows[t].get("sector") or "", []).append(v)
     sector_vol = {k: statistics.median(v) for k, v in by_sector.items() if len(v) >= 5}
     ctx = {"sec": sec, "sov": sov_get, "cds": cds, "anchors": anchors, "vol": vol, "iv": iv, "iv_mkt": iv_mkt,
-           "sector_vol": sector_vol, "bonds": bonds, "agency": agency, "secm": secm}
+           "sector_vol": sector_vol, "bonds": bonds, "agency": agency, "secm": secm, "ttm": ttm}
     # migration: the published notches ~30 days ago
     snap30 = None
     if HIST.exists():
