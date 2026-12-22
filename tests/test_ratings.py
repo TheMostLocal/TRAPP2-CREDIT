@@ -194,5 +194,59 @@ class Sovereign(unittest.TestCase):
         self.assertTrue(1 < n < 12)
 
 
+class OnePeriod(unittest.TestCase):
+    """z240 SR-F3 (site review addendum 68): the credit model reads every ratio input over one period, labelled.
+    NUE: FY2025 CFO - capex = -$188M gave FOCF/debt -3 % beside a TTM page; the TTM as filed (to 2026-10-03) gives
+    $5.321B - $2.663B = $2.658B over debt $7.093B = +37.5 %."""
+
+    def _ctx(self, ttm):
+        import build_ratings as br
+        return br, {"sec": {}, "sov": lambda c: None, "cds": {}, "anchors": rm.spread_anchors(None), "vol": {}, "iv": {},
+                    "iv_mkt": None, "sector_vol": {"Basic Materials": 0.32}, "bonds": {}, "agency": {},
+                    "secm": {"NUE": {"cfo": 2_026_000_000.0, "capex": 2_214_000_000.0, "cfoEnd": "2025-12-31",
+                                     "oiVol": 0.4, "loss": 0, "n": 10}},
+                    "ttm": ttm}
+
+    NUE_ROW = {"name": "Nucor Corporation", "sector": "Basic Materials", "industry": "Steel", "country": "United States",
+               "currency": "USD", "financialCurrency": "USD", "marketcap": 59_767_700_000.0, "totalDebt": 7_093_000_000.0,
+               "revenue": 38_829_000_000.0, "ebitda": 5_900_000_000.0, "cash": 3_640_000_000.0,
+               "freeCashFlow": 1_000_000_000.0, "totalAssets": 34_000_000_000.0, "currentRatio": 2.5}
+    FUND_NUE = {"tickers": {"NUE": {
+        "end": "2026-10-03", "bd": "2026-10-03", "how": {"ocf": "FY+3Q", "capex": "FY+3Q"},
+        "t": {"rev": 38_829_000_000.0, "ocf": 5_321_000_000.0, "capex": 2_663_000_000.0, "fcf": 2_658_000_000.0},
+        "b": {"debt": 7_093_000_000.0, "cashT": 3_640_000_000.0},
+        "use": {"rev": "sec", "ebitda": "yahoo", "debt": "sec", "cash": "sec"}}}}
+
+    def test_ttm_figures(self):
+        import build_ratings as br
+        tt = br.ttm_figures(self.FUND_NUE)["NUE"]
+        self.assertEqual((tt["cfo"], tt["capex"], tt["per"]), (5_321_000_000.0, 2_663_000_000.0, "TTM to 2026-10-03"))
+        self.assertEqual((tt["debt"], tt["cash"], tt["rev"]), (7_093_000_000.0, 3_640_000_000.0, 38_829_000_000.0))
+        self.assertNotIn("ebitda", tt)                                 # the file trusts Yahoo's EBITDA here
+        stale = {"tickers": {"X": dict(self.FUND_NUE["tickers"]["NUE"], q=["stale"])}}
+        self.assertEqual(br.ttm_figures(stale), {})
+        self.assertEqual(br._period_label("FY", "2025-12-31"), "FY to 2025-12-31")
+
+    def test_nue_focf_reads_the_trailing_year(self):
+        br, ctx = self._ctx(__import__("build_ratings").ttm_figures(self.FUND_NUE))
+        rec = br.rate_company("NUE", dict(self.NUE_ROW), {"USD": 1.0}, ctx)
+        fund = rec["fund"]
+        self.assertAlmostEqual(fund["focf"], 37.5, places=1)            # $2.658B / $7.093B, not -3 %
+        self.assertEqual(fund["per"], "TTM to 2026-10-03")
+        self.assertEqual(fund["ps"], "SEC as filed (fundamentals.json)")
+        # no TTM file: the latest fiscal year, and it says so
+        br, ctx = self._ctx({})
+        rec = br.rate_company("NUE", dict(self.NUE_ROW), {"USD": 1.0}, ctx)
+        self.assertAlmostEqual(rec["fund"]["focf"], -2.7, places=1)     # FY2025: -$188M / $7.093B
+        self.assertEqual(rec["fund"]["per"], "FY to 2025-12-31")
+        self.assertEqual(rec["fund"]["ps"], "SEC annual")
+
+    def test_a_non_usd_filer_keeps_its_own_figures(self):
+        br, ctx = self._ctx(__import__("build_ratings").ttm_figures(self.FUND_NUE))
+        row = dict(self.NUE_ROW, financialCurrency="EUR")
+        rec = br.rate_company("NUE", row, {"USD": 1.0, "EUR": 1.08}, ctx)
+        self.assertNotEqual(rec["fund"].get("ps"), "SEC as filed (fundamentals.json)")
+
+
 if __name__ == "__main__":
     unittest.main()
