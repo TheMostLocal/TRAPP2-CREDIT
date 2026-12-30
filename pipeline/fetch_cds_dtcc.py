@@ -139,6 +139,30 @@ def med(v):
     return round(statistics.median(v), 2) if v else None
 
 
+BASKET_MIN = 5                      # z352: issuers sharing one day's price to the hundredth of a basis point
+
+
+def mark_baskets(docs):
+    """z352 (SR-126, SR-207): one portfolio trade is reported once per name, each at the portfolio's price. On 12-10 115
+    issuers printed 60.56 bp; it became the 5-year level of 46 of them (CAT 24 -> 61, 'up 35 in a month') and a third of
+    DE's CDS grade. A price that BASKET_MIN or more issuers share on one day, to the hundredth, says nothing about any of
+    them: its trades are marked (basket: how many shared it) and kept off the levels. -> {(date, bps): issuers}"""
+    by = {}
+    for tk, doc in docs.items():
+        for x in doc.get("trades") or []:
+            if x.get("bps") is not None:
+                by.setdefault((x.get("date"), round(x["bps"], 2)), set()).add(tk)
+    shared = {k: len(v) for k, v in by.items() if len(v) >= BASKET_MIN}
+    for doc in docs.values():
+        for x in doc.get("trades") or []:
+            n = shared.get((x.get("date"), round(x["bps"], 2))) if x.get("bps") is not None else None
+            if n:
+                x["basket"] = n
+            else:
+                x.pop("basket", None)
+    return shared
+
+
 def main():
     seen = read(OUT / "_days.json", {}) or {}
     today = datetime.now(timezone.utc).date()
@@ -165,8 +189,9 @@ def main():
         seen[d.isoformat()] = "done"
     latest = {"asOf": now_iso(), "source": "DTCC SEC SBSDR public dissemination (single-name CDS)", "issuers": {}, "unmatched": []}
     old_latest = read(OUT / "latest.json", {}) or {}
+    docs = {}
     for tk in set(new_by_t) | set((old_latest.get("issuers") or {}).keys()):
-        doc = read(OUT / "issuers" / f"{tk}.json", {"ticker": tk, "entities": [], "trades": [], "daily": []})
+        doc = docs[tk] = read(OUT / "issuers" / f"{tk}.json", {"ticker": tk, "entities": [], "trades": [], "daily": []})
         have = {(x.get("id"), x.get("ts")) for x in doc["trades"]}
         for t in new_by_t.get(tk, []):
             if (t["id"], t["ts"]) not in have:
@@ -177,14 +202,18 @@ def main():
             x["bps"] = norm_bps(x.get("bps"))
         doc["trades"].sort(key=lambda x: x.get("ts") or "")
         doc["trades"] = doc["trades"][-400:]
+    shared = mark_baskets(docs)                                # z352: needs every issuer's tape at once
+    if shared:
+        log("cds", f"{len(shared)} portfolio price(s) kept off the levels: " + ", ".join(f"{d} {b} bp x{n}" for (d, b), n in sorted(shared.items())[-5:]))
+    for tk, doc in docs.items():
         days_ = {}
         for x in doc["trades"]:
             days_.setdefault(x["date"], []).append(x)
         daily = {d["date"]: dict(d, bps5y=norm_bps(d.get("bps5y")), bpsAll=norm_bps(d.get("bpsAll"))) for d in doc.get("daily") or []}
         for dd, xs in days_.items():
-            five = [x["bps"] for x in xs if x.get("bps") is not None and x.get("tenor") is not None and 4.0 <= x["tenor"] <= 6.0]
+            five = [x["bps"] for x in xs if x.get("bps") is not None and not x.get("basket") and x.get("tenor") is not None and 4.0 <= x["tenor"] <= 6.0]
             daily[dd] = {"date": dd, "n": len(xs), "notional": round(sum((x.get("notional") or 0) for x in xs), 0),
-                         "bps5y": med(five), "bpsAll": med([x.get("bps") for x in xs])}
+                         "bps5y": med(five), "bpsAll": med([x.get("bps") for x in xs if not x.get("basket")])}
         cut = (today - timedelta(days=760)).isoformat()
         doc["daily"] = sorted([v for k, v in daily.items() if k >= cut], key=lambda v: v["date"])
         doc["updatedAt"] = now_iso()

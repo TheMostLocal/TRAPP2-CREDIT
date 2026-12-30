@@ -367,8 +367,8 @@ def cds_view(t, latest):
     for x in doc.get("trades") or []:
         b = rm.norm_bps(x.get("bps"))
         ten = f(x.get("tenor"))
-        if b is None or ten is None or not (4.0 <= ten <= 6.0) or b >= 5000 or not x.get("date"):
-            continue
+        if b is None or ten is None or not (4.0 <= ten <= 6.0) or b >= 5000 or not x.get("date") or x.get("basket"):
+            continue                                               # z352: a portfolio's price is not this name's
         try:
             pts.append((date.fromisoformat(str(x["date"])[:10]), b))
         except ValueError:
@@ -384,6 +384,33 @@ def cds_view(t, latest):
     return {"bp": round(now, 1), "bp1m": None if then is None else round(then, 1),
             "rel": None if not then else round(now / then - 1, 4), "last": last, "n30": li.get("n30"),
             "liq": rm.cds_liquidity(li.get("n30"), last, TODAY), "entity": li.get("entity")}
+
+
+def one_rating_per_issuer(cos, rows):
+    """z352 (SR-112): GOOGL read A+ and GOOG AA- - only GOOGL has the CDS tape, and each class's own volatility tips a
+    notch. A rating is the issuer's: tickers with exactly the same company name take the one of the class with CDS, else
+    the most traded one, and say whose it is (same). -> how many were set."""
+    by = {}
+    for t in cos:
+        nm = re.sub(r"[^a-z0-9]+", " ", str(rows[t].get("name") or "").lower()).strip()
+        if nm:
+            by.setdefault(nm, []).append(t)
+
+    def rank(t):
+        c, r = cos[t], rows[t]
+        return (c.get("n") is not None, bool((c.get("p") or {}).get("cds")), (f(r.get("volumeavg")) or f(r.get("volume")) or 0) * (f(r.get("price")) or 0), t)
+    done = 0
+    for ts in by.values():
+        if len(ts) < 2:
+            continue
+        lead = max(ts, key=rank)
+        if cos[lead].get("n") is None:
+            continue
+        for t in ts:
+            if t != lead:
+                cos[t] = dict(cos[lead], name=cos[t].get("name"), same=lead)
+                done += 1
+    return done
 
 
 # ------------------------------------------------------------------------- companies ----
@@ -765,6 +792,7 @@ def main():
             cos[t] = finish(t, rate_company(t, rows[t], fx, ctx))
         except Exception as e:                      # one bad row never stops the run
             log("ratings", f"{t}: {type(e).__name__}: {e}")
+    log("ratings", f"{one_rating_per_issuer(cos, rows)} share classes take their issuer's rating")          # z352
     rated = {t: c for t, c in cos.items() if c.get("n")}
     # ---- baskets and everything that isn't a company
     B, mcap_usd = build_baskets(rows, rated, fx, members)
