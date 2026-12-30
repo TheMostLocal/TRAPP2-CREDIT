@@ -248,5 +248,50 @@ class OnePeriod(unittest.TestCase):
         self.assertNotEqual(rec["fund"].get("ps"), "SEC as filed (fundamentals.json)")
 
 
+class Z352(unittest.TestCase):
+    """z352: a portfolio's price is not a company's, and an issuer has one rating."""
+    def test_a_price_five_issuers_share_on_one_day_is_a_basket(self):
+        import fetch_cds_dtcc as fc
+        tr = lambda d, b: {"date": d, "bps": b, "tenor": 5.0}
+        docs = {t: {"trades": [tr("2026-12-03", 24.0 + i), tr("2026-12-10", 60.56)]} for i, t in enumerate("ABCDE")}
+        docs["F"] = {"trades": [tr("2026-12-10", 60.57), tr("2026-12-11", 60.56), {"date": "2026-12-10", "bps": None}]}
+        self.assertEqual(fc.mark_baskets(docs), {("2026-12-10", 60.56): 5})
+        self.assertEqual([x.get("basket") for x in docs["A"]["trades"]], [None, 5])
+        self.assertTrue(all("basket" not in x for x in docs["F"]["trades"]))
+        four = {t: {"trades": [dict(tr("2026-12-10", 60.56), basket=9)]} for t in "ABCD"}      # four share it: not enough, and an old mark goes
+        self.assertEqual(fc.mark_baskets(four), {})
+        self.assertNotIn("basket", four["A"]["trades"][0])
+
+    def test_the_rating_leaves_the_basket_out(self):
+        import json
+        import tempfile
+        import build_ratings as br
+        old, today = br.DATA, br.TODAY
+        with tempfile.TemporaryDirectory() as d:
+            br.DATA, br.TODAY = Path(d), "2026-12-29"
+            try:
+                p = Path(d, "cds", "issuers"); p.mkdir(parents=True)
+                tr = [{"date": "2026-12-03", "bps": b, "tenor": 5.05} for b in (24.5, 24.0, 24.0)] + [{"date": "2026-12-10", "bps": 60.56, "tenor": 5.03, "basket": 115}]
+                (p / "CAT.json").write_text(json.dumps({"trades": tr}))
+                v = br.cds_view("CAT", {"issuers": {"CAT": {"n30": 11, "lastDate": "2026-12-17", "entity": "Caterpillar Inc."}}})
+            finally:
+                br.DATA, br.TODAY = old, today
+        self.assertEqual((v["bp"], v["last"]), (24.0, "2026-12-03"))
+
+    def test_share_classes_take_their_issuers_rating(self):
+        import build_ratings as br
+        rows = {"GOOGL": {"name": "Alphabet Inc.", "volumeavg": 10, "price": 200}, "GOOG": {"name": "ALPHABET INC", "volumeavg": 99, "price": 200},
+                "GTN": {"name": "Gray Media, Inc.", "volumeavg": 900, "price": 4}, "GTN-A": {"name": "Gray Media, Inc.", "volumeavg": 5, "price": 9},
+                "OBDC": {"name": "Blue Owl Capital Corporation"}, "OWL": {"name": "Blue Owl Capital Inc."},
+                "MGR": {"name": "Affiliated Managers Group, Inc."}, "AMG": {"name": "Affiliated Managers Group, Inc."}}
+        cos = {"GOOGL": {"name": "Alphabet Inc.", "n": 5, "r": "A+", "p": {"cds": [10.2, 89.5, .97]}}, "GOOG": {"name": "Alphabet Inc.", "n": 4, "r": "AA-", "p": {"cds": None}},
+               "GTN": {"name": "Gray", "n": 14, "r": "B+"}, "GTN-A": {"name": "Gray A", "n": 16, "r": "B-"}, "OBDC": {"n": 11, "r": "BB+"}, "OWL": {"n": 9, "r": "BBB"},
+               "MGR": {"name": "AMG notes", "n": None, "r": "NR"}, "AMG": {"n": 9, "r": "BBB"}}
+        self.assertEqual(br.one_rating_per_issuer(cos, rows), 3)
+        self.assertEqual([(cos[t]["r"], cos[t].get("same")) for t in ("GOOGL", "GOOG", "GTN", "GTN-A", "MGR", "AMG", "OBDC", "OWL")],
+                         [("A+", None), ("A+", "GOOGL"), ("B+", None), ("B+", "GTN"), ("BBB", "AMG"), ("BBB", None), ("BB+", None), ("BBB", None)])
+        self.assertEqual(cos["GTN-A"]["name"], "Gray A")
+
+
 if __name__ == "__main__":
     unittest.main()
