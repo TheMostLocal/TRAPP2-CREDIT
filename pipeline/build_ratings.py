@@ -34,7 +34,7 @@ from urllib.parse import quote
 from credit_common import DATA, RAW, ROOT, http, log, now_iso, read, write
 import rating_model as rm
 
-BOOKS = ("TRAPP2", "TRAPP2-1", "TRAPP2-2", "TRAPP2-3", "TRAPP2-4")
+BOOKS = ("TRAPP2", "TRAPP2-1", "TRAPP2-2", "TRAPP2-3", "TRAPP2-4", "TRAPP2-5", "TRAPP2-6")   # z377: + -5, -6 (TRAPP2-4 split in three)
 CFG = ROOT / "config"
 OUT = DATA / "ratings.json"
 RDIR = DATA / "ratings"
